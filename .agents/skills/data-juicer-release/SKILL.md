@@ -50,6 +50,7 @@ description: 准备、检查或执行 Data-Juicer 发版，包括版本范围、
 4. 核对 partial 文件映射。历史规则将 `batch_controller.py` 映射为 `tests/core/elasticjuicer/test_batch_controller.py`，不同名称可能导致全量回退。占位文件仅解决选择问题，不提供覆盖；先确认当前规则。
 5. 验证本轮涉及的实际入口和输出，例如 CLI、文件 I/O、Ray Actor、checkpoint 恢复。分别表述注入 OOM、逻辑 GPU、真实 CUDA 和吞吐证据。
 6. 按目标构建配置生成 wheel、sdist；在干净环境、仓库目录外安装 wheel，验证导入路径、版本、`dj-process --help`、最小处理 recipe，必要时检查 extras 和资源文件。避免源码目录掩盖打包缺失。另从 sdist 构建一次 wheel，以发现 sdist 缺文件（见 references 中的已知问题）。
+7. 区分回归失败的类别：测试用 `except Exception: pass` 吞掉真因时，症状会退化为“mock 调用次数为 0”这类间接断言失败，应先怀疑被测代码提前抛错；分布式 runner 的容器共享 checkout（如 `/workspace`）但不共享 `/tmp`，跨进程产物要写在 checkout 内的临时目录；上游依赖删除私有 API 会让此前通过的测试失败，修复后按兼容性变化记录。
 
 模型下载超时、密钥缺失、依赖冲突与代码失败分别记录；环境问题不能自动算通过。候选代码改变后重新验证受影响路径；依赖、环境或公共入口改变时评估重跑全量，需要重跑时先推送分支，再在 GitHub 手动触发。定向测试和安装包冒烟可按任务需要本地执行，但不能扩展为本地全量回归。不把旧提交结果写成最终提交已全绿。GitHub runner 不可用或权限不足时记录阻塞，不改用本地资源替代。
 
@@ -58,10 +59,15 @@ description: 准备、检查或执行 Data-Juicer 发版，包括版本范围、
 - PR 合并后核对 main 与已验证提交的关系；若还有修复，重新确定范围和证据。
 - tag 指向最终确认的发布提交，不默认等于 Release PR 合并提交。核对 `vX.Y.Z`、源码版本、预期产物一致。
 - Release Notes 以最终 tag 差异为准。PR 数、贡献者数、代码统计需明确口径并计算，不能核实则省略。
+- 统计在 Publish 之后还要按最终 tag 再算一次：squash 合并使发版 PR 自身计入 PR 数，且它带入版本号、公告与收尾修复，diffstat 必然大于候选提交时的值。用 `git diff --shortstat vOLD vNEW` 与 tag 区间的 PR 列表重算后更新线上 Release body；PR 号可从 commit subject 的 `(#N)` 提取，作者逐个查 PR。
 - 已有 Release draft 时以其为底稿，补齐 draft 创建后合入的 PR 并重算统计，不另起炉灶。篇幅对照往期发布页控制，避免合并两份稿后臃肿。
 - 沿用当前页面组织方式，常见栏目为 Major Updates、Enhancements、New OPs、Fixed Bugs、Acknowledgements、New Contributors、Full Changelog。改变默认行为的修复另列 Compatibility Notes。
 - 新贡献者按“上一版发布日前是否有已合并 PR”判断。CI/发布流程类 PR（如 #1069）同样计入统计并写进 Notes。PR 号和用户名用 `#N`、`@user`，GitHub 会自动链接。
+- Acknowledgements 默认只列外部贡献者：`/orgs/{org}/members/{user}` 或 `/repos/{org}/{repo}/collaborators/{user}` 返回 204 即视为内部，排除；New Contributors 同口径。例外：某 PR 由外部与内部共同完成时，该 PR 的内部参与者一并致谢。
+- “共同完成”按 PR 内 commit 作者集合判断（`/pulls/{n}/commits`，注意分页），不看 PR author 单一字段，review 不计入。致谢的归集单位因此是“PR → 参与者集合”：同主题的多个 PR 可合并为一条，但条内每个账号都要有 commit 级依据，维护者另行补充的参与者需注明依据。
+- 发版分支上的非文档修复要回写进 Fixed Bugs 并关联发版 PR，不能只留在 commit 里；若源于上游依赖的破坏性变更，同时评估写入 Compatibility Notes。
 - 用户要求删除某条时，先复述该条对应的 PR 与内容再改，避免编号看错。
+- 发布后核对线上 body 与准备稿：忽略 CRLF 与末尾空行后应一致。发布时可能在网页直接编辑，差异必须能解释；涉及致谢名单时按上述证据口径复核。
 - README 放双语摘要，GitHub Release 放详细条目、PR 链接和兼容性限制；区分候选日期和实际发布日期。
 - 创建 PR 后按环境要求附加到当前聊天。未经用户发消息授权只提供 comment/公告草稿。
 
@@ -79,6 +85,12 @@ description: 准备、检查或执行 Data-Juicer 发版，包括版本范围、
 | Release 附件 | PyPI 成功后手动上传 | 从 PyPI 下载 `py_data_juicer-X.Y.Z-py3-none-any.whl`，sha256 与 PyPI 一致后上传到 Release；历史只附 wheel，不附 sdist |
 
 发布 Release 可能立即触发外部发布，不将 Publish 当作保存草稿。draft 的 tag 尚不存在且 target 为 main 时，Publish 会在当时的 main HEAD 上创建 tag，因此 Publish 前先核对 main HEAD 是否为确认的发布提交。人工补跑前检查 workflow/ref、已存在产物、失败阶段和重复发布风险。失败后先读取状态和日志，避免盲目重试；产物已存在或状态不明时暂停对应重发操作，继续独立核查并报告原因。
+
+耗时基线用于排期，不用于判定卡死：全量回归约 3 小时；Docker 发布历史为 6–9.5 小时（job `timeout-minutes: 600`），其中推送镜像层可占约 7 小时。**进行中**的 Actions 日志是截断快照，相隔较久抓取可能字节完全相同，不能据此判断停滞或取消重跑；只有 job 结束后的完整日志才是失败定位依据。
+
+失败先分类再动作：失败点在下载或推送阶段且日志为 connect timeout、TLS reset、empty reply 时属瞬时网络问题，原样 `gh run rerun <run_id> --failed`；失败点在构建或校验逻辑时读完整日志定位后修代码，不重复重试。必须改构建脚本（换索引、加重试、降日志量）时，从目标 tag 开临时分支、只改构建相关文件，用 `workflow_dispatch` 触发：版本号取自 `data_juicer/__init__.py`，镜像 tag 仍正确，但要说明镜像构建自 tag 之外的提交。
+
+产物验收落到可断言项：原生 wheel 恰好包含预期扩展的 `.so`（数量与文件名逐一对应）、`Root-Is-Purelib: false`、平台 tag 正确、不含 `tests/`；纯 Python fallback wheel 无 `.so`、`Root-Is-Purelib: true`。把 `.so` 解出后用对应 CPython 版本实际 import 并检查导出符号，比只看文件列表更能暴露 ABI 或打包错误。无法访问 Docker Hub 时，以构建日志中 `pushing manifest for ...:vX.Y.Z@sha256:... done` 与 digest 作为推送证据。Release 只附纯 wheel 时说明理由：安装走 PyPI，平台匹配的原生 wheel 会被自动选中，附件不影响使用。
 
 OSS 历史任务同步 `latest`，不天然证明某个版本已归档。各渠道独立验收，不由 Release 页面或一个绿色 job 推断其他产物成功。发布任务问题与已发布代码缺陷分开处理；不擅自移动已发布 tag，代码缺陷提出后续修复版本方案。
 
